@@ -2,6 +2,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -36,3 +37,20 @@ def get_settings() -> Settings:
     """Return one cached application settings object."""
 
     return Settings()
+
+
+class WorkspaceSettings(BaseSettings):
+    workspace_root: Path = Path("data/workspace")
+    maximum_pending_jobs: int = Field(default=20, ge=1, le=100)
+    idle_timeout_seconds: int = Field(default=1800, ge=60)
+    session_timeout_seconds: int = Field(default=28800, ge=60)
+
+    model_config = SettingsConfigDict(
+        env_file=".env", env_prefix="RAG_UI_",
+        env_file_encoding="utf-8", extra="ignore",
+    )
+
+    @field_validator("workspace_root")
+    @classmethod
+    def resolve_root(cls, value: Path) -> Path:
+        return value.expanduser().resolve()
