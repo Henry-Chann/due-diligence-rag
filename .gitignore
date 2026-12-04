@@ -23,3 +23,6 @@ data/parsed/*
 
 # Local Qdrant database
 data/qdrant/
+
+# Private workspace documents and account database
+data/workspace/

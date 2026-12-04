@@ -88,6 +88,7 @@ class DenseVectorStore:
         *,
         query_embedding: list[float],
         limit: int,
+        document_ids: Sequence[str] | None = None,
     ) -> list[RetrievalResult]:
         """Return the most similar chunks."""
         if len(query_embedding) != self.vector_dimension:
@@ -99,12 +100,27 @@ class DenseVectorStore:
         if limit <= 0:
             raise ValueError("limit must be greater than zero.")
 
+        if document_ids is not None and not document_ids:
+            return []
+
+        query_filter = None
+        if document_ids is not None:
+            query_filter = models.Filter(
+                must=[
+                    models.FieldCondition(
+                        key="document_id",
+                        match=models.MatchAny(any=list(document_ids)),
+                    )
+                ]
+            )
+
         response = self.client.query_points(
             collection_name=self.collection_name,
             query=query_embedding,
             using=self.VECTOR_NAME,
             limit=limit,
             with_payload=True,
+            query_filter=query_filter,
         )
 
         results: list[RetrievalResult] = []
