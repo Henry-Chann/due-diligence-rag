@@ -19,12 +19,14 @@ from due_diligence_rag.ui.auth import (
 
 logger = logging.getLogger(__name__)
 
-
+# This tells Streamlit to create the service once and reuse it across reruns.
+# Without caching, a new WorkspaceService and possibly new database connections 
+# or processing resources could be created after every interaction like every clicking.
 @st.cache_resource
 def get_service() -> WorkspaceService:
     return WorkspaceService(get_settings(), WorkspaceSettings())
 
-
+# This function validates or refreshes the current session when the user interacts with certain widgets.
 def touch_session() -> None:
     service = get_service()
     try:

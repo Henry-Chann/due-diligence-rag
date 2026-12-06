@@ -11,7 +11,7 @@ from due_diligence_rag.config import WorkspaceSettings
 from due_diligence_rag.domain.workspace import Account
 from due_diligence_rag.storage.catalog import AccessDenied, Catalog
 
-
+# This function validates a new password and converts it into a secure password hash.
 def hash_password(password: str) -> str:
     if len(password) < 12 or len(password.encode("utf-8")) > 72:
         raise ValueError(
