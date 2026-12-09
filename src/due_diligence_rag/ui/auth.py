@@ -80,7 +80,7 @@ def actor_for_session(
 
 
 def login_screen(catalog: Catalog) -> None:
-    st.title("Due Diligence")
+    st.title("RAG Login")
     with st.form("login", clear_on_submit=True):
         username = st.text_input("Username", max_chars=80)
         password = st.text_input("Password", type="password")
