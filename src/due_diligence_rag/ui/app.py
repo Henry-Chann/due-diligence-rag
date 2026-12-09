@@ -380,7 +380,7 @@ def render_workspace(service: WorkspaceService) -> None:
 
 def main() -> None:
     st.set_page_config(
-        page_title="Due Diligence",
+        page_title="RAG",
         page_icon=":material/folder_open:",
         layout="wide",
     )
@@ -406,7 +406,7 @@ def main() -> None:
         
         #Below define the sidebar layout.
         with st.sidebar:
-            st.title("Due Diligence")
+            st.title("RAG")
             st.text(actor.username)
             grades = service.catalog.grades(actor)
             st.caption(
@@ -430,7 +430,7 @@ def main() -> None:
             st.title("Change password")
             password_form(service.catalog, actor)
         else:
-            st.title("Due Diligence")
+            st.title("RAG")
             render_workspace(service)
     except AccessDenied:
         clear_session()
