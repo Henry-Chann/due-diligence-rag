@@ -1,10 +1,20 @@
+import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import create_autospec
 
 import pytest
 
+from due_diligence_rag.application.workspace import WorkspaceService
+from due_diligence_rag.config import Settings
+from due_diligence_rag.domain.answer import AnswerResult
+from due_diligence_rag.domain.document import RetrievalResult
 from due_diligence_rag.domain.workspace import Account
+from due_diligence_rag.embeddings.dense import DenseEmbeddingService
+from due_diligence_rag.generation.service import OllamaAnswerGenerator
 from due_diligence_rag.storage.catalog import AccessDenied, Catalog
+from due_diligence_rag.storage.dense_store import DenseVectorStore
 
 
 @pytest.fixture
@@ -268,3 +278,149 @@ def test_retry_obeys_queue_capacity(hierarchy, tmp_path):
     submit(catalog, actor, tmp_path)
     with pytest.raises(ValueError, match="queue is full"):
         catalog.retry(actor, version_id, maximum_pending_jobs=1)
+
+
+@pytest.fixture
+def answer_service(hierarchy, monkeypatch):
+    catalog, _ = hierarchy
+    service = WorkspaceService.__new__(WorkspaceService)
+    service.settings = Settings(_env_file=None)
+    service.catalog = catalog
+    service._model_lock = threading.RLock()
+    model = create_autospec(OllamaAnswerGenerator, instance=True)
+    service._answer_generator = model
+    embedding = create_autospec(DenseEmbeddingService, instance=True)
+    embedding.dimension = 1
+    embedding.embed_query.return_value = [0.1]
+    store = create_autospec(DenseVectorStore, instance=True)
+    store.search.return_value = []
+    monkeypatch.setattr(service, "_embedding", lambda: embedding)
+    monkeypatch.setattr(service, "_store", lambda dimension: store)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        service._io = executor
+        yield service, embedding, store, model
+
+
+def workspace_result(version, text="Revenue was 42."):
+    return RetrievalResult(
+        chunk_id=f"{version}:chunk:0",
+        document_id=version,
+        filename="report.pdf",
+        score=0.8,
+        text=text,
+        contextualized_text=text,
+        headings=["Revenue"],
+        page_numbers=[2],
+    )
+
+
+def test_answer_empty_scope_skips_embeddings_and_generation(
+    answer_service, hierarchy
+):
+    service, embedding, store, model = answer_service
+    _, accounts = hierarchy
+    result = service.answer(accounts["junior"], "Revenue?", [])
+    assert result.status == "insufficient_evidence"
+    embedding.embed_query.assert_not_called()
+    store.search.assert_not_called()
+    model.generate.assert_not_called()
+
+
+def test_answer_only_receives_authorized_active_evidence(
+    answer_service, hierarchy, tmp_path
+):
+    service, _, store, model = answer_service
+    catalog, accounts = hierarchy
+    actor = accounts["junior"]
+    first = submit(catalog, actor, tmp_path)
+    activate(catalog, actor, first, tmp_path)
+    document = catalog.documents(actor)[0]["document_id"]
+    current = submit(catalog, actor, tmp_path, document, "updated-content")
+    activate(catalog, actor, current, tmp_path)
+    restricted = submit(catalog, accounts["chief"], tmp_path)
+    activate(catalog, accounts["chief"], restricted, tmp_path)
+    store.search.return_value = [
+        workspace_result(restricted, "Private text."),
+        workspace_result(first, "Obsolete text."),
+        workspace_result(current),
+    ]
+    expected = AnswerResult("Revenue was 42. [S1]", "answered", "qwen2.5:3b")
+    model.generate.return_value = expected
+    assert service.answer(actor, "Revenue?", [document]) is expected
+    received = model.generate.call_args.args[1]
+    assert len(received) == 1
+    assert received[0].version_id == current
+    assert received[0].version_number == 2
+    assert received[0].document_id == document
+    assert received[0].chunk_id == f"{current}:chunk:0"
+    assert store.search.call_args.kwargs["document_ids"] == [current]
+
+
+@pytest.mark.parametrize("model_failure", [False, True])
+def test_version_change_during_generation_discards_everything(
+    answer_service, hierarchy, tmp_path, model_failure
+):
+    service, _, store, model = answer_service
+    catalog, accounts = hierarchy
+    actor = accounts["junior"]
+    first = submit(catalog, actor, tmp_path)
+    activate(catalog, actor, first, tmp_path)
+    document = catalog.documents(actor)[0]["document_id"]
+    second = submit(catalog, actor, tmp_path, document, "updated-content")
+    store.search.return_value = [workspace_result(first)]
+
+    def generate(query, sources):
+        activate(catalog, actor, second, tmp_path)
+        if model_failure:
+            raise RuntimeError("Inference failed.")
+        return AnswerResult("Stale answer.", "answered", "qwen2.5:3b")
+
+    model.generate.side_effect = generate
+    with pytest.raises(ValueError, match="Current documents changed"):
+        service.answer(actor, "Revenue?")
+
+
+def test_account_revoked_during_generation_cannot_receive_answer(
+    answer_service, hierarchy, tmp_path
+):
+    service, _, store, model = answer_service
+    catalog, accounts = hierarchy
+    actor = accounts["junior"]
+    version = submit(catalog, actor, tmp_path)
+    activate(catalog, actor, version, tmp_path)
+    store.search.return_value = [workspace_result(version)]
+
+    def generate(query, sources):
+        catalog.update_user(
+            accounts["chief"], actor.user_id, actor.grade_id, False, False
+        )
+        return AnswerResult("Private answer.", "answered", "qwen2.5:3b")
+
+    model.generate.side_effect = generate
+    with pytest.raises(AccessDenied):
+        service.answer(actor, "Revenue?")
+
+
+def test_generation_holds_the_shared_ingestion_model_lock(
+    answer_service, hierarchy, tmp_path
+):
+    service, _, store, model = answer_service
+    catalog, accounts = hierarchy
+    actor = accounts["junior"]
+    version = submit(catalog, actor, tmp_path)
+    activate(catalog, actor, version, tmp_path)
+    store.search.return_value = [workspace_result(version)]
+
+    def probe_lock():
+        acquired = service._model_lock.acquire(blocking=False)
+        if acquired:
+            service._model_lock.release()
+        return acquired
+
+    def generate(query, sources):
+        with ThreadPoolExecutor(max_workers=1) as other_thread:
+            assert not other_thread.submit(probe_lock).result(timeout=5)
+        return AnswerResult("Revenue was 42. [S1]", "answered", "qwen2.5:3b")
+
+    model.generate.side_effect = generate
+    assert service.answer(actor, "Revenue?").status == "answered"

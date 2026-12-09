@@ -47,6 +47,7 @@ def current_actor(service: WorkspaceService) -> Account:
 def upload_dialog(
     service: WorkspaceService, document: Record | None = None
 ) -> None:
+    # Gets the current authenticated actor.
     actor = current_actor(service)
     if document is not None:
         versions = service.catalog.versions(actor, document["document_id"])
@@ -55,15 +56,20 @@ def upload_dialog(
         if not versions:
             st.stop()
     else:
+        # Finds that actor’s own grade.
         grades = service.catalog.grades(actor)
         own_grade = next(
             grade for grade in grades if grade["grade_id"] == actor.grade_id
         )
+        # Display the library associated with the actor's own grade.
         st.caption(f"Library: {own_grade['name']}")
     target = document["document_id"] if document is not None else "new"
+    # Creates a unique submission token in session state.
+    # Streamlit can rerun, browsers can resubmit, and users may click more than once. In Catalog.submit(), the system checks whether the submission_token already exists. If it does, it returns the previously created version ID instead of inserting a duplicate processing job.
     token_key = f"upload_token_{target}"
     if token_key not in st.session_state:
         st.session_state[token_key] = str(uuid.uuid4())
+    # Shows a PDF file uploader and the upload submission button.
     with st.form("upload_pdf", clear_on_submit=True):
         uploaded = st.file_uploader("PDF document", type=["pdf"])
         submitted = st.form_submit_button(
@@ -80,6 +86,7 @@ def upload_dialog(
             service.upload(
                 actor,
                 uploaded.name,
+                # This retrieves the content of the uploaded PDF file as bytes.
                 uploaded.getvalue(),
                 st.session_state[token_key],
                 document_id=document["document_id"] if document else None,
@@ -243,20 +250,21 @@ def render_questions(
     service: WorkspaceService, actor: Account, documents: list[Record]
 ) -> None:
     st.subheader("Questions")
+    
+    # List out all the available documents for searching for the current actor.
+    # Note that when the new version document is being processed, the old version one will still be available.
     ready = {
         document["document_id"]: document
         for document in documents
         if document["active_version_id"]
     }
+    
+    # Create a signature representing the current document versions.
     scope_signature = tuple(
         sorted(
             (key, value["active_version_id"]) for key, value in ready.items()
         )
     )
-    saved = st.session_state.get("evidence")
-    if saved is not None and saved["scope_signature"] != scope_signature:
-        st.session_state.pop("evidence", None)
-        st.info("Current documents changed. Ask your question again.")
     scope = st.segmented_control(
         "Search scope",
         ["All accessible", "Selected documents"],
@@ -273,49 +281,75 @@ def render_questions(
             ),
             on_change=touch_session,
         )
+    context_signature = (
+        actor.user_id,
+        actor.session_revision,
+        scope_signature,
+        None if selected_ids is None else tuple(sorted(selected_ids)),
+        service.settings.generation_model_name,
+    )
+    saved = st.session_state.get("evidence")
+    if saved is not None and (
+        saved.get("context_signature") != context_signature
+    ):
+        st.session_state.pop("evidence", None)
+        st.info("Question scope changed. Ask your question again.")
     with st.form("question"):
         query = st.text_area("Question", max_chars=4000, height=100)
         submitted = st.form_submit_button(
-            "Search passages",
-            icon=":material/search:",
+            "Ask question",
+            icon=":material/question_answer:",
             disabled=not ready,
             on_click=touch_session,
         )
     if not ready:
         st.info("No accessible documents are ready for search.")
     if submitted:
+        st.session_state.pop("evidence", None)
         if selected_ids == []:
             st.error("Select at least one document.")
             return
         try:
-            with st.spinner("Searching current documents..."):
-                results = service.search(
+            with st.spinner("Searching documents and generating an answer..."):
+                answer = service.answer(
                     current_actor(service), query, selected_ids
                 )
+                current_actor(service)
         except ValueError as error:
             st.error(str(error))
             return
         except AccessDenied:
             clear_session()
             st.rerun(scope="app")
-        except Exception:
-            logger.exception("Workspace retrieval failed")
-            st.error("Search is unavailable. Contact the administrator.")
+        except (OSError, RuntimeError, sqlite3.Error, MemoryError):
+            logger.error("Workspace question processing failed")
+            st.error("Questions are unavailable. Contact the administrator.")
             return
         st.session_state["evidence"] = {
-            "scope_signature": scope_signature,
+            "context_signature": context_signature,
             "query": query,
-            "results": results,
+            "answer": answer,
         }
     saved = st.session_state.get("evidence")
     if saved is not None:
         current_actor(service)
         st.divider()
         st.text(saved["query"])
-        if not saved["results"]:
-            st.info("No source passages were found.")
-        for result in saved["results"]:
-            st.text(result.filename)
+        answer = saved["answer"]
+        if answer.status == "unavailable":
+            st.warning(answer.text)
+        elif answer.status == "insufficient_evidence":
+            st.info(answer.text)
+        else:
+            st.text(answer.text)
+        st.caption(f"Model: {answer.model}")
+        excerpts = {
+            excerpt.source.chunk_id: excerpt for excerpt in answer.excerpts
+        }
+        for result in answer.sources:
+            excerpt = excerpts.get(result.chunk_id)
+            label = f"[{excerpt.source_id}] " if excerpt else ""
+            st.text(f"{label}{result.filename}")
             pages = ", ".join(map(str, result.page_numbers))
             st.caption(
                 f"v{result.version_number} | "
@@ -326,9 +360,13 @@ def render_questions(
             st.text(result.text)
             with st.expander("Source context"):
                 st.text(result.contextualized_text)
+            if excerpt is not None:
+                with st.expander(f"Model context [{excerpt.source_id}]"):
+                    st.text(excerpt.text)
             st.divider()
 
 
+# This means the workspace fragment refreshes every three seconds. The main reason is to update document processing.
 @st.fragment(run_every="3s")
 def render_workspace(service: WorkspaceService) -> None:
     actor = current_actor(service)
@@ -354,6 +392,7 @@ def main() -> None:
         st.stop()
     if st.session_state.get("actor") is None:
         login_screen(service.catalog)
+        #st.stop() prevents the rest of the workspace from appearing before authentication succeeds.
         st.stop()
     try:
         actor = actor_for_session(service.catalog, service.options)
@@ -364,6 +403,8 @@ def main() -> None:
                 clear_session()
                 st.rerun()
             st.stop()
+        
+        #Below define the sidebar layout.
         with st.sidebar:
             st.title("Due Diligence")
             st.text(actor.username)
@@ -376,6 +417,7 @@ def main() -> None:
                 )
             )
             pages = ["Workspace", "Password"]
+            # Administration page is only for administrators.
             if actor.is_admin:
                 pages.append("Administration")
             page = st.radio("Navigation", pages)

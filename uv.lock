@@ -690,6 +690,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "docling", extra = ["easyocr"] },
+    { name = "httpx" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "qdrant-client" },
@@ -716,6 +717,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "docling", extras = ["easyocr"], specifier = ">=2.143.0" },
+    { name = "httpx", specifier = ">=0.28.1,<1" },
     { name = "pydantic", specifier = ">=2.14.1" },
     { name = "pydantic-settings", specifier = ">=2.16.1" },
     { name = "qdrant-client", specifier = ">=1.20.0" },

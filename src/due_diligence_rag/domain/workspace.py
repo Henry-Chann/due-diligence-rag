@@ -22,3 +22,4 @@ class Evidence:
     contextualized_text: str
     headings: list[str]
     page_numbers: list[int]
+    chunk_id: str = ""
