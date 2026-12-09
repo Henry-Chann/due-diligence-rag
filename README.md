@@ -1,6 +1,6 @@
 # End to End RAG
 
-Desktop Streamlit workspace for uploading PDFs, retaining document versions,
+Desktop Streamlit workspace for uploading/updating PDFs, retaining document versions,
 retrieving relevant source passages, and generating local, source-cited answers.
 The Typer ingestion/index/retrieval CLI also provides an `ask` command.
 <img width="1818" height="766" alt="rag_user_interface" src="https://github.com/user-attachments/assets/3616b9c9-37e0-411a-87b6-65b7913ccb59" />
