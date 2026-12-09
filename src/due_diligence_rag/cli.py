@@ -7,17 +7,9 @@ from rich.console import Console
 from rich.panel import Panel
 
 from due_diligence_rag.config import get_settings
+from due_diligence_rag.domain.answer import AnswerSource
+from due_diligence_rag.generation.service import OllamaAnswerGenerator
 from due_diligence_rag.ingestion.chunk_loader import load_chunks
-from due_diligence_rag.ingestion.chunker import (
-    DoclingDocumentChunker,
-)
-from due_diligence_rag.ingestion.file_validator import (
-    PDFFileValidator,
-)
-from due_diligence_rag.ingestion.parser import DoclingPDFParser
-from due_diligence_rag.ingestion.pipeline import (
-    PDFIngestionPipeline,
-)
 from due_diligence_rag.retrieval.dense_retriever import DenseRetriever
 from due_diligence_rag.retrieval.factory import create_dense_components
 
@@ -48,6 +40,11 @@ def ingest(
     ],
 ) -> None:
     """Validate, parse and chunk one PDF document."""
+
+    from due_diligence_rag.ingestion.chunker import DoclingDocumentChunker
+    from due_diligence_rag.ingestion.file_validator import PDFFileValidator
+    from due_diligence_rag.ingestion.parser import DoclingPDFParser
+    from due_diligence_rag.ingestion.pipeline import PDFIngestionPipeline
 
     configure_logging()
     settings = get_settings()
@@ -254,6 +251,68 @@ def search(
         )
 
     vector_store.client.close()
+
+
+@app.command()
+def ask(
+    query: Annotated[
+        str, typer.Argument(help="Question about the legacy CLI index.")
+    ],
+    limit: Annotated[
+        int,
+        typer.Option(
+            "--limit",
+            "-n",
+            min=1,
+            max=10,
+            help="Maximum number of passages to retrieve.",
+        ),
+    ] = 5,
+) -> None:
+    """Answer from the legacy CLI index using a local Ollama model."""
+    if not query.strip() or len(query) > 4000:
+        raise typer.BadParameter("Enter a question of 1 to 4000 characters.")
+    settings = get_settings()
+    embedding_service, vector_store = create_dense_components(settings)
+    try:
+        retriever = DenseRetriever(
+            embedding_service=embedding_service, vector_store=vector_store
+        )
+        results = retriever.retrieve(query, limit=limit)
+        answer = OllamaAnswerGenerator(settings).generate(
+            query, [AnswerSource.from_passage(item) for item in results]
+        )
+        console.print(answer.text, markup=False, highlight=False)
+        console.print(f"Model: {answer.model}", markup=False, highlight=False)
+        labels = {
+            excerpt.source.chunk_id: excerpt for excerpt in answer.excerpts
+        }
+        for source in answer.sources:
+            excerpt = labels.get(source.chunk_id)
+            label = f"[{excerpt.source_id}] " if excerpt else ""
+            console.print(
+                f"{label}{source.filename} | pages={source.page_numbers}\n"
+                f"Chunk: {source.chunk_id}\n"
+                f"Headings: {' > '.join(source.headings)}\n{source.text}",
+                markup=False,
+                highlight=False,
+            )
+            if excerpt is not None:
+                console.print(
+                    f"Model context [{excerpt.source_id}]:\n{excerpt.text}",
+                    markup=False,
+                    highlight=False,
+                )
+        if answer.status == "unavailable":
+            raise typer.Exit(code=1)
+    except ValueError as error:
+        console.print(str(error), markup=False, highlight=False)
+        raise typer.Exit(code=1) from None
+    except (OSError, RuntimeError, MemoryError):
+        console.print("Question processing failed.", markup=False)
+        raise typer.Exit(code=1) from None
+    finally:
+        vector_store.client.close()
 
 
 if __name__ == "__main__":

@@ -14,7 +14,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from due_diligence_rag.config import Settings, WorkspaceSettings
+from due_diligence_rag.domain.answer import AnswerResult, AnswerSource
 from due_diligence_rag.domain.workspace import Account, Evidence
+from due_diligence_rag.generation.service import (
+    OllamaAnswerGenerator,
+    insufficient_text,
+)
 from due_diligence_rag.storage.catalog import Catalog
 
 if TYPE_CHECKING:
@@ -61,6 +66,7 @@ class WorkspaceService:
         self._vector_store: DenseVectorStore | None = None
         self._converter: Any = None
         self._chunker: Any = None
+        self._answer_generator: OllamaAnswerGenerator | None = None
         self._model_lock = threading.RLock()
         self._io = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="workspace-vector"
@@ -131,6 +137,7 @@ class WorkspaceService:
         document_id: str | None = None,
     ) -> str:
         self.catalog.refresh(actor)
+        # Normalizes the filename, and check its format and its size.
         filename = filename.replace("\\", "/").split("/")[-1]
         filename = "".join(
             character for character in filename if character.isprintable()
@@ -147,11 +154,14 @@ class WorkspaceService:
             )
         if not content.startswith(b"%PDF-"):
             raise ValueError("The file does not have a PDF signature.")
+        # Generates a version UUID and create the raw PDF directory.
         version_id = str(uuid.uuid4())
         raw_directory = self.root / "raw" / version_id
         raw_directory.mkdir(parents=True)
         raw_path = raw_directory / "source.pdf"
         try:
+            # Writes the uploaded PDF content that is in byte form to the raw PDF file and saves it to the raw path.
+            # Below calculates the SHA-256 hash of the PDF content for integrity verification.
             raw_path.write_bytes(content)
             stored_id = self.catalog.submit(
                 actor,
@@ -178,7 +188,7 @@ class WorkspaceService:
             maximum_pending_jobs=self.options.maximum_pending_jobs,
         )
         self._wake.set()
-
+    # A background thread runs below function to continuously claim  the oldest queued jobs from the catalog and then start to process it.
     def _run_jobs(self) -> None:
         while not self._stop.is_set():
             try:
@@ -187,12 +197,14 @@ class WorkspaceService:
                     self._wake.wait(timeout=2)
                     self._wake.clear()
                     continue
+                #self.process do chunks generation and embedding for the claimed job.
                 self._process(job)
             except Exception:
                 logger.exception("Workspace job dispatcher failed")
                 self._wake.wait(timeout=2)
                 self._wake.clear()
-
+                
+    # This defines how a PDF is processed.
     def _process(self, job: dict[str, Any]) -> None:
         version_id = job["version_id"]
         try:
@@ -206,6 +218,7 @@ class WorkspaceService:
             if content_hash != job["sha256"]:
                 raise ValueError("Stored PDF checksum changed.")
             with self._model_lock:
+                # self._ingest processes the raw PDF and generates chunks for later embedding uses.
                 chunks_path = self._ingest(version_id, raw_path)
                 from due_diligence_rag.ingestion.chunk_loader import (
                     load_chunks,
@@ -225,6 +238,7 @@ class WorkspaceService:
                 ]
                 self.catalog.job_state(version_id, "indexing")
                 embedding = self._embedding()
+                # Embeds the chunks generated above.
                 vectors = embedding.embed_documents(
                     [chunk.contextualized_text for chunk in chunks]
                 )
@@ -298,6 +312,7 @@ class WorkspaceService:
         current = self.catalog.scope(actor, document_ids)
         return [
             Evidence(
+                chunk_id=result.chunk_id,
                 document_id=current[result.document_id]["document_id"],
                 version_id=result.document_id,
                 version_number=current[result.document_id]["current_version"],
@@ -310,6 +325,49 @@ class WorkspaceService:
             for result in results
             if result.document_id in current
         ]
+
+    def answer(
+        self,
+        actor: Account,
+        query: str,
+        document_ids: Sequence[str] | None = None,
+    ) -> AnswerResult:
+        with self._model_lock:
+            evidence = self.search(actor, query, document_ids)
+            self._check_answer_scope(actor, evidence, document_ids)
+            try:
+                if not evidence:
+                    return AnswerResult(
+                        insufficient_text(query),
+                        "insufficient_evidence",
+                        self.settings.generation_model_name,
+                    )
+                if self._answer_generator is None:
+                    self._answer_generator = OllamaAnswerGenerator(
+                        self.settings
+                    )
+                return self._answer_generator.generate(
+                    query,
+                    [AnswerSource.from_passage(item) for item in evidence],
+                )
+            finally:
+                self._check_answer_scope(actor, evidence, document_ids)
+
+    def _check_answer_scope(
+        self,
+        actor: Account,
+        evidence: Sequence[Evidence],
+        document_ids: Sequence[str] | None,
+    ) -> None:
+        current = self.catalog.scope(actor, document_ids)
+        if any(
+            item.version_id not in current
+            or current[item.version_id]["document_id"] != item.document_id
+            for item in evidence
+        ):
+            raise ValueError(
+                "Current documents changed. Ask your question again."
+            )
 
     def history_text(
         self, actor: Account, document_id: str, version_id: str

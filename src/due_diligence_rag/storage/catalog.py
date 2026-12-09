@@ -135,6 +135,7 @@ class Catalog:
         with self.connection() as connection:
             return self._require(connection, actor, allow_password_change=True)
 
+    # Retrieves an active user by normalized username.
     def login_record(self, username: str) -> Record | None:
         with self.connection() as connection:
             row = connection.execute(
@@ -147,6 +148,7 @@ class Catalog:
         with self.connection() as connection:
             return self._account(connection, user_id)
 
+    # Verifies that the account is active, not locked, and still has the expected password hash and session revision.
     def finish_login(
         self, username: str, password_hash: str, session_revision: int
     ) -> Account:
@@ -164,7 +166,8 @@ class Catalog:
             ):
                 raise AccessDenied("Sign-in failed. Try again.")
             return self._account(connection, row["user_id"])
-
+        
+    # Tracks failed attempts. After five failed attempts, the account is locked for 900 seconds, which is 15 minutes.
     def record_login(self, username: str, success: bool) -> None:
         with self.connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
