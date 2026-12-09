@@ -1,4 +1,4 @@
-# Due Diligence RAG
+# End to End RAG
 
 Desktop Streamlit workspace for uploading PDFs, retaining document versions,
 retrieving relevant source passages, and generating local, source-cited answers.
