@@ -16,11 +16,25 @@ from due_diligence_rag.ui.auth import (
     login_screen,
     password_form,
 )
+from due_diligence_rag.ui.styles import (
+    PRODUCT_NAME,
+    answer_block,
+    brand_mark,
+    chip,
+    format_status_label,
+    identity_strip,
+    inject_styles,
+    page_header,
+    panel_header,
+    query_label,
+    source_card,
+    status_legend,
+)
 
 logger = logging.getLogger(__name__)
 
 # This tells Streamlit to create the service once and reuse it across reruns.
-# Without caching, a new WorkspaceService and possibly new database connections 
+# Without caching, a new WorkspaceService and possibly new database connections
 # or processing resources could be created after every interaction like every clicking.
 @st.cache_resource
 def get_service() -> WorkspaceService:
@@ -51,7 +65,7 @@ def upload_dialog(
     actor = current_actor(service)
     if document is not None:
         versions = service.catalog.versions(actor, document["document_id"])
-        st.text(document["title"])
+        st.markdown(f"**{document['title']}**")
         st.caption(f"Library: {document['grade_name']}")
         if not versions:
             st.stop()
@@ -106,18 +120,19 @@ def upload_dialog(
 def history_dialog(service: WorkspaceService, document: Record) -> None:
     actor = current_actor(service)
     versions = service.catalog.versions(actor, document["document_id"])
-    st.text(document["title"])
+    st.markdown(f"**{document['title']}**")
     by_id = {version["version_id"]: version for version in versions}
     version_id = st.selectbox(
         "Version",
         list(by_id),
         format_func=lambda value: (
-            f"v{by_id[value]['version_number']} - {by_id[value]['state']}"
+            f"v{by_id[value]['version_number']} · "
+            f"{format_status_label(by_id[value]['state'])}"
         ),
         on_change=touch_session,
     )
     version = by_id[version_id]
-    st.text(version["filename"])
+    st.markdown(f"**{version['filename']}**")
     created_at = datetime.fromtimestamp(version["created_at"], tz=UTC)
     st.caption(
         f"Uploaded by {version['uploader']} | {created_at:%Y-%m-%d %H:%M UTC}"
@@ -128,7 +143,10 @@ def history_dialog(service: WorkspaceService, document: Record) -> None:
         if item["document_id"] == document["document_id"]
     )
     if version_id == latest_document["active_version_id"]:
-        st.success("Current version")
+        st.markdown(
+            f'<div class="dd-status-ok">{chip("Current version", "ready")}</div>',
+            unsafe_allow_html=True,
+        )
     st.caption("SHA-256")
     st.code(version["sha256"], language=None)
     if version["error_message"]:
@@ -153,7 +171,13 @@ def history_dialog(service: WorkspaceService, document: Record) -> None:
 def render_library(
     service: WorkspaceService, actor: Account, documents: list[Record]
 ) -> None:
-    st.subheader("Documents")
+    st.markdown(
+        panel_header(
+            "Documents",
+            "Search libraries, upload PDFs, and track processing status.",
+        ),
+        unsafe_allow_html=True,
+    )
     search_column, upload_column = st.columns([3, 1])
     with search_column:
         search = st.text_input(
@@ -186,6 +210,7 @@ def render_library(
         if search.lower() in document["title"].lower()
         and (selected_grade == "all" or document["grade_id"] == selected_grade)
     ]
+    st.markdown(status_legend(), unsafe_allow_html=True)
     if not visible:
         st.info("No documents found.")
         return
@@ -199,7 +224,7 @@ def render_library(
                     if document["current_version"]
                     else "-"
                 ),
-                "Latest status": document["latest_state"],
+                "Latest status": format_status_label(document["latest_state"]),
                 "Updated": datetime.fromtimestamp(
                     document["updated_at"], tz=UTC
                 ).strftime("%Y-%m-%d %H:%M"),
@@ -249,8 +274,14 @@ def render_library(
 def render_questions(
     service: WorkspaceService, actor: Account, documents: list[Record]
 ) -> None:
-    st.subheader("Questions")
-    
+    st.markdown(
+        panel_header(
+            "Questions",
+            "Ask across ready documents and inspect cited source passages.",
+        ),
+        unsafe_allow_html=True,
+    )
+
     # List out all the available documents for searching for the current actor.
     # Note that when the new version document is being processed, the old version one will still be available.
     ready = {
@@ -258,7 +289,7 @@ def render_questions(
         for document in documents
         if document["active_version_id"]
     }
-    
+
     # Create a signature representing the current document versions.
     scope_signature = tuple(
         sorted(
@@ -334,14 +365,14 @@ def render_questions(
     if saved is not None:
         current_actor(service)
         st.divider()
-        st.text(saved["query"])
+        st.markdown(query_label(saved["query"]), unsafe_allow_html=True)
         answer = saved["answer"]
         if answer.status == "unavailable":
             st.warning(answer.text)
         elif answer.status == "insufficient_evidence":
             st.info(answer.text)
         else:
-            st.text(answer.text)
+            st.markdown(answer_block(answer.text), unsafe_allow_html=True)
         st.caption(f"Model: {answer.model}")
         excerpts = {
             excerpt.source.chunk_id: excerpt for excerpt in answer.excerpts
@@ -349,21 +380,26 @@ def render_questions(
         for result in answer.sources:
             excerpt = excerpts.get(result.chunk_id)
             label = f"[{excerpt.source_id}] " if excerpt else ""
-            st.text(f"{label}{result.filename}")
             pages = ", ".join(map(str, result.page_numbers))
-            st.caption(
-                f"v{result.version_number} | "
-                f"Pages: {pages if pages else 'not available'}"
+            st.markdown(
+                source_card(
+                    title=f"{label}{result.filename}",
+                    meta=(
+                        f"v{result.version_number} · "
+                        f"Pages: {pages if pages else 'not available'}"
+                    ),
+                    headings=" / ".join(result.headings)
+                    if result.headings
+                    else None,
+                    body=result.text,
+                ),
+                unsafe_allow_html=True,
             )
-            if result.headings:
-                st.text(" / ".join(result.headings))
-            st.text(result.text)
             with st.expander("Source context"):
                 st.text(result.contextualized_text)
             if excerpt is not None:
                 with st.expander(f"Model context [{excerpt.source_id}]"):
                     st.text(excerpt.text)
-            st.divider()
 
 
 # This means the workspace fragment refreshes every three seconds. The main reason is to update document processing.
@@ -380,10 +416,11 @@ def render_workspace(service: WorkspaceService) -> None:
 
 def main() -> None:
     st.set_page_config(
-        page_title="RAG",
+        page_title=PRODUCT_NAME,
         page_icon=":material/folder_open:",
         layout="wide",
     )
+    inject_styles()
     try:
         service = get_service()
     except Exception:
@@ -397,40 +434,50 @@ def main() -> None:
     try:
         actor = actor_for_session(service.catalog, service.options)
         if actor.must_change_password:
-            st.title("Change temporary password")
-            password_form(service.catalog, actor)
+            password_form(
+                service.catalog,
+                actor,
+                title="Change temporary password",
+                subtitle="Replace the temporary password before opening the workspace.",
+            )
             if st.button("Sign out", icon=":material/logout:"):
                 clear_session()
                 st.rerun()
             st.stop()
-        
+
         #Below define the sidebar layout.
         with st.sidebar:
-            st.title("RAG")
-            st.text(actor.username)
+            st.markdown(brand_mark(compact=True), unsafe_allow_html=True)
             grades = service.catalog.grades(actor)
-            st.caption(
-                next(
-                    grade["name"]
-                    for grade in grades
-                    if grade["grade_id"] == actor.grade_id
-                )
+            grade_name = next(
+                grade["name"]
+                for grade in grades
+                if grade["grade_id"] == actor.grade_id
+            )
+            st.markdown(
+                identity_strip(actor.username, grade_name),
+                unsafe_allow_html=True,
             )
             pages = ["Workspace", "Password"]
             # Administration page is only for administrators.
             if actor.is_admin:
                 pages.append("Administration")
-            page = st.radio("Navigation", pages)
-            if st.button("Sign out", icon=":material/logout:"):
+            page = st.radio("Navigation", pages, label_visibility="collapsed")
+            if st.button("Sign out", icon=":material/logout:", width="stretch"):
                 clear_session()
                 st.rerun()
         if page == "Administration":
             render_admin(service.catalog, actor)
         elif page == "Password":
-            st.title("Change password")
             password_form(service.catalog, actor)
         else:
-            st.title("RAG")
+            st.markdown(
+                page_header(
+                    PRODUCT_NAME,
+                    "Upload versioned PDFs, monitor indexing, and ask with citations.",
+                ),
+                unsafe_allow_html=True,
+            )
             render_workspace(service)
     except AccessDenied:
         clear_session()

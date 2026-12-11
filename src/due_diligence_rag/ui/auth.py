@@ -10,6 +10,7 @@ from streamlit_authenticator import Hasher
 from due_diligence_rag.config import WorkspaceSettings
 from due_diligence_rag.domain.workspace import Account
 from due_diligence_rag.storage.catalog import AccessDenied, Catalog
+from due_diligence_rag.ui.styles import PRODUCT_TAGLINE, hero_block, page_header
 
 # This function validates a new password and converts it into a secure password hash.
 def hash_password(password: str) -> str:
@@ -80,24 +81,40 @@ def actor_for_session(
 
 
 def login_screen(catalog: Catalog) -> None:
-    st.title("RAG Login")
-    with st.form("login", clear_on_submit=True):
-        username = st.text_input("Username", max_chars=80)
-        password = st.text_input("Password", type="password")
-        submitted = st.form_submit_button("Sign in", icon=":material/login:")
-    if submitted:
-        account = authenticate(catalog, username, password)
-        if account is None:
-            st.error("Sign-in failed. Check your credentials or try later.")
-            return
-        clear_session()
-        st.session_state["actor"] = account
-        st.session_state["login_started"] = time.time()
-        st.session_state["last_activity"] = time.time()
-        st.rerun()
+    st.markdown(
+        hero_block(tagline=PRODUCT_TAGLINE),
+        unsafe_allow_html=True,
+    )
+    _left, form_column, _right = st.columns([1, 1.35, 1])
+    with form_column:
+        with st.form("login", clear_on_submit=True):
+            username = st.text_input("Username", max_chars=80)
+            password = st.text_input("Password", type="password")
+            submitted = st.form_submit_button(
+                "Sign in", icon=":material/login:", width="stretch"
+            )
+        if submitted:
+            account = authenticate(catalog, username, password)
+            if account is None:
+                st.error(
+                    "Sign-in failed. Check your credentials or try later."
+                )
+                return
+            clear_session()
+            st.session_state["actor"] = account
+            st.session_state["login_started"] = time.time()
+            st.session_state["last_activity"] = time.time()
+            st.rerun()
 
 
-def password_form(catalog: Catalog, actor: Account) -> None:
+def password_form(
+    catalog: Catalog,
+    actor: Account,
+    *,
+    title: str = "Change password",
+    subtitle: str = "Use a strong password of at least 12 characters.",
+) -> None:
+    st.markdown(page_header(title, subtitle), unsafe_allow_html=True)
     with st.form("change_password", clear_on_submit=True):
         current_password = st.text_input("Current password", type="password")
         new_password = st.text_input("New password", type="password")

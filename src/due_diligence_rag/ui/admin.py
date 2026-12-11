@@ -5,14 +5,24 @@ import streamlit as st
 from due_diligence_rag.domain.workspace import Account
 from due_diligence_rag.storage.catalog import Catalog
 from due_diligence_rag.ui.auth import hash_password
+from due_diligence_rag.ui.styles import page_header, panel_header
 
 
 def render_admin(catalog: Catalog, actor: Account) -> None:
     grades = catalog.admin_grades(actor)
     users = catalog.users(actor)
     grade_names = {grade["grade_id"]: grade["name"] for grade in grades}
-    st.title("Administration")
-    st.subheader("Accounts")
+    st.markdown(
+        page_header(
+            "Administration",
+            "Manage accounts, access grades, and temporary passwords.",
+        ),
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        panel_header("Accounts", "Active users and their assigned grades."),
+        unsafe_allow_html=True,
+    )
     st.dataframe(
         [
             {
@@ -28,7 +38,10 @@ def render_admin(catalog: Catalog, actor: Account) -> None:
     )
     create_column, manage_column = st.columns(2, gap="large")
     with create_column:
-        st.subheader("Create account")
+        st.markdown(
+            panel_header("Create account", "Provision a user with a temporary password."),
+            unsafe_allow_html=True,
+        )
         with st.form("create_account", clear_on_submit=True):
             username = st.text_input("Username", max_chars=80)
             grade_id = st.selectbox(
@@ -55,7 +68,10 @@ def render_admin(catalog: Catalog, actor: Account) -> None:
             else:
                 st.rerun()
     with manage_column:
-        st.subheader("Manage account")
+        st.markdown(
+            panel_header("Manage account", "Update role, grade, or reset access."),
+            unsafe_allow_html=True,
+        )
         user_by_id = {user["user_id"]: user for user in users}
         selected_id = st.selectbox(
             "Account",
@@ -116,7 +132,13 @@ def render_admin(catalog: Catalog, actor: Account) -> None:
                 )
                 st.rerun()
     st.divider()
-    st.subheader("Grades")
+    st.markdown(
+        panel_header(
+            "Grades",
+            "Seniority controls library access. Existing grades stay fixed.",
+        ),
+        unsafe_allow_html=True,
+    )
     st.dataframe(
         [
             {"Grade": grade["name"], "Seniority": grade["seniority"]}

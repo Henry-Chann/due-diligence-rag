@@ -9,8 +9,8 @@ enableCORS = true
 gatherUsageStats = false
 
 [theme]
-base = "light"
-primaryColor = "#007F73"
-backgroundColor = "#FFFFFF"
-secondaryBackgroundColor = "#F3F5F5"
-textColor = "#242424"
+base = "dark"
+primaryColor = "#3DDC97"
+backgroundColor = "#0E1117"
+secondaryBackgroundColor = "#161B22"
+textColor = "#E6EDF3"
